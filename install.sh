@@ -3,7 +3,8 @@
 #  Termux node setup: upgrade, sshd service, boot autostart, Tailscale
 #  Native Termux only (no root, chroot or proot). apt-based Termux.
 #
-#  Run:  bash termux-setup.sh        (safe to run again if interrupted)
+#  Run:  bash install.sh          set up, or update if already set up
+#        bash install.sh --full   force the full setup again
 #
 #  Before running: install the Termux:Boot app from the SAME source as Termux
 #  (F-Droid or GitHub) and open it once.
@@ -13,16 +14,22 @@ set -Eeuo pipefail
 # ----- settings --------------------------------------------------------------
 RELAY_PORT=40000
 # Tailscale comes from GitHub, not the apt repo, so "apt upgrade" never touches
-# it. "yes" = the boot job also runs the project's own updater (tailscale-update).
+# it. "yes" = boot and daily updates also run tailscale-update.
 UPDATE_TAILSCALE_ON_BOOT=yes
 TS_INSTALLER_URL="https://raw.githubusercontent.com/bropines/tailscale-termux-cli/main/remote-install.sh"
+# Where update.sh is published, and whether phones may replace it with a newer
+# published version by themselves ("no" = only when you rerun install.sh).
+UPDATE_URL="https://raw.githubusercontent.com/marcusehunter/tailscale-termux/main/update.sh"
+SELF_UPDATE=yes
 # -----------------------------------------------------------------------------
 
 export DEBIAN_FRONTEND=noninteractive
 export APT_LISTCHANGES_FRONTEND=none
 
+NODE_DIR="$HOME/.termux/node"
+UPDATER="$NODE_DIR/update.sh"
 BOOT_SCRIPT="$HOME/.termux/boot/00-autostart"
-WORKER="$HOME/.termux/autostart-worker.sh"
+V1_WORKER="$HOME/.termux/autostart-worker.sh"
 LOG_DIR="$HOME/autostart-logs"
 
 # Never prompt; keep the existing config file when a package ships a new one.
@@ -73,7 +80,7 @@ wait_for_service() {
     return 1
 }
 
-ts() { tailscale-cli "$@"; }
+ts() { tailscale-cli "$@" </dev/null; }
 
 ts_state() {
     { ts status --json 2>/dev/null || true; } |
@@ -85,9 +92,45 @@ preflight() {
     [[ "${PREFIX:-}" == /data/data/com.termux/* ]] || die "Run this inside native Termux."
     [[ "$(id -u)" != 0 ]] || die "Do not run this as root."
     command -v apt-get >/dev/null || die "This script supports apt-based Termux only."
-    { : </dev/tty; } 2>/dev/null || die "Run from an interactive terminal (needed for the password)."
     # Keep Android from suspending Termux while you are off signing in.
     termux-wake-lock || warn "Could not acquire a wake lock."
+}
+
+# ----- the updater -----------------------------------------------------------
+# Setup finished before: either the v2 marker, or everything a completed
+# version 1 run leaves behind (its worker, Tailscale and an SSH password).
+is_installed() {
+    [[ -f "$NODE_DIR/installed" ]] && return 0
+    [[ -f "$V1_WORKER" && -f "$HOME/.termux_authinfo" ]] && command -v tailscale-cli >/dev/null
+}
+
+# Complete, parseable update.sh (not an error page or half a download).
+valid_updater() {
+    [[ -s "$1" ]] && grep -q '^UPDATER_VERSION="' "$1" &&
+        [[ "$(tail -n1 "$1")" == 'main "$@"; exit' ]] &&
+        bash -n "$1" 2>/dev/null
+}
+
+# Sets UPDATER_SRC to the update.sh to run: the one next to this script, else
+# the installed one, else a download. update.sh itself keeps the newest copy.
+get_updater() {
+    local here="${BASH_SOURCE[0]:-}" tmp="$NODE_DIR/update.download"
+    mkdir -p "$NODE_DIR"
+    if [[ -f "$here" ]] && valid_updater "$(dirname "$here")/update.sh"; then
+        UPDATER_SRC="$(dirname "$here")/update.sh"
+    elif [[ -f "$UPDATER" ]]; then
+        UPDATER_SRC="$UPDATER"
+    else
+        info "Downloading update.sh"
+        if curl -fsSL --connect-timeout 20 --max-time 120 "$UPDATE_URL" -o "$tmp" &&
+            valid_updater "$tmp"; then
+            mv "$tmp" "$UPDATER"
+            UPDATER_SRC="$UPDATER"
+        else
+            rm -f "$tmp"
+            die "Could not get update.sh from $UPDATE_URL. Publish it there, or put it next to install.sh."
+        fi
+    fi
 }
 
 # Creates ~/storage (links to Downloads, DCIM, etc.). Asked early so that the
@@ -122,6 +165,15 @@ upgrade_all() {
 }
 
 # ----- 2. services, SSH, tmux ------------------------------------------------
+# Stop only the listener (found through its pid file), so that SSH sessions
+# already open, including the one running this script, stay up.
+stop_manual_sshd() {
+    local pid
+    pid="$(cat "$PREFIX/var/run/sshd.pid" 2>/dev/null)" || return 0
+    [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == sshd ]] && kill "$pid" 2>/dev/null
+    return 0
+}
+
 install_base() {
     step "2/6  Installing termux-services, OpenSSH and tmux"
     apt_do install termux-services openssh tmux
@@ -130,100 +182,19 @@ install_base() {
     wait_for_service sshd || die "The service supervisor did not start. Close Termux completely, reopen it and rerun."
 
     # A manually started sshd would hold port 8022 and make the service crash-loop.
-    if ! sv status sshd | grep -q '^run:'; then
-        pkill -x sshd 2>/dev/null || true
-    fi
+    sv status sshd | grep -q '^run:' || stop_manual_sshd
     sv-enable sshd
     sleep 2
     sv status sshd | grep -q '^run:' || warn "sshd is not up yet; check: sv status sshd"
 }
 
-# ----- 3. boot autostart -----------------------------------------------------
-write_boot_scripts() {
-    step "3/6  Writing the Termux:Boot autostart script"
-    mkdir -p "$HOME/.termux/boot" "$LOG_DIR"
-
-    # The worker lives OUTSIDE boot/, because Termux:Boot runs every file there.
-    {
-        printf '#!%s/bin/bash\n' "$PREFIX"
-        printf 'UPDATE_TAILSCALE=%q\n' "$UPDATE_TAILSCALE_ON_BOOT"
-        cat <<'WORKER_EOF'
-# Runs inside the tmux session "Autostart"; everything shown here is logged.
-export DEBIAN_FRONTEND=noninteractive
-export APT_LISTCHANGES_FRONTEND=none
-opts=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
-      -o DPkg::Lock::Timeout=300)
-
-say() { echo "[$(date '+%F %T')] $*"; }
-
-say "Acquiring wake lock"
-termux-wake-lock
-
-say "Starting the service handler (sshd, tailscaled)"
-. "$PREFIX/etc/profile.d/start-services.sh"
-
-say "Waiting for the network and refreshing package lists"
-online=no
-for i in $(seq 1 60); do
-    pkg update </dev/null
-    if apt-get update -o APT::Update::Error-Mode=any </dev/null; then
-        online=yes
-        break
-    fi
-    say "Not reachable yet (attempt $i/60); retrying in 10s"
-    sleep 10
-done
-
-if [ "$online" = yes ]; then
-    say "Upgrading all packages"
-    dpkg --force-confdef --force-confold --configure -a </dev/null
-    if apt-get "${opts[@]}" full-upgrade </dev/null; then
-        apt-get clean
-        say "Upgrade finished"
-    else
-        say "ERROR: upgrade failed (see output above)"
-    fi
-
-    if [ "$UPDATE_TAILSCALE" = yes ] && command -v tailscale-update >/dev/null; then
-        say "Checking for a Tailscale update"
-        tailscale-update </dev/null || say "ERROR: Tailscale update failed"
-    fi
-else
-    say "No network after 10 minutes; skipping the upgrade"
-fi
-
-say "Service status:"
-sv status sshd tailscaled
-say "Autostart complete"
-WORKER_EOF
-    } >"$WORKER"
-
-    {
-        printf '#!%s/bin/bash\n' "$PREFIX"
-        # shellcheck disable=SC2016  # $PATH must stay literal in the generated file
-        printf 'export PATH=%q:"$PATH"\n' "$PREFIX/bin"
-        printf 'WORKER=%q\n' "$WORKER"
-        printf 'LOG_DIR=%q\n' "$LOG_DIR"
-        cat <<'BOOT_EOF'
-termux-wake-lock
-
-# Already running? Do not start a second copy.
-tmux has-session -t '=Autostart' 2>/dev/null && exit 0
-
-mkdir -p "$LOG_DIR"
-# Keep only the 10 most recent logs (including the one about to be created).
-ls -1t "$LOG_DIR"/autostart-*.log 2>/dev/null | tail -n +10 | xargs -r rm -f
-LOG="$LOG_DIR/autostart-$(date +%Y%m%d-%H%M%S).log"
-
-# new-session and pipe-pane go in ONE tmux call so no output is missed.
-# sed strips colour codes and carriage returns from the file copy.
-# The session stays open afterwards so you can attach and read it.
-tmux new-session -d -s Autostart -x 200 -y 50 "bash '$WORKER'; exec bash -il" \; \
-    pipe-pane -o -t Autostart: "sed -u -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' -e 's/\r//g' >> '$LOG'"
-BOOT_EOF
-    } >"$BOOT_SCRIPT"
-
-    chmod 700 "$WORKER" "$BOOT_SCRIPT"
+# ----- 3. boot and daily autostart -------------------------------------------
+setup_autostart() {
+    step "3/6  Setting up boot and daily updates"
+    get_updater
+    NODE_UPDATE_URL="$UPDATE_URL" NODE_SELF_UPDATE="$SELF_UPDATE" \
+        NODE_UPDATE_TAILSCALE="$UPDATE_TAILSCALE_ON_BOOT" \
+        bash "$UPDATER_SRC" install </dev/null || die "Could not set up autostart."
     info "Boot script : $BOOT_SCRIPT"
     info "Logs        : $LOG_DIR/"
 }
@@ -289,14 +260,21 @@ configure_node() {
 }
 
 # ----- 6. cleanup and password -----------------------------------------------
-cleanup_and_password() {
+cleanup() {
     step "6/6  Cleaning up"
     apt_do autoremove
     apt-get clean
     rm -rf "$HOME/.cache/tailscale-termux"
     rm -f "${TMPDIR:-$PREFIX/tmp}"/ts-install.*
+}
 
+set_password() {
     step "Set your SSH password"
+    if [[ -f "$HOME/.termux_authinfo" ]]; then
+        local answer
+        read -r -p "A password is already set. Change it? [y/N] " answer </dev/tty
+        [[ "$answer" =~ ^[Yy] ]] || return 0
+    fi
     until passwd </dev/tty; do
         warn "Password was not set, try again (Ctrl+C to give up)."
     done
@@ -308,8 +286,9 @@ summary() {
 
     step "Done"
     info "SSH over Tailscale : ssh -p 8022 $(whoami)@${ip:-<tailscale-ip>}"
+    info "Update now         : node-update"
+    info "Update status      : node-update status"
     info "Autostart log      : tmux attach -t Autostart   (detach: Ctrl+B, D)"
-    info "Test autostart now : bash $BOOT_SCRIPT"
     echo
     info "Finish in the admin console (https://login.tailscale.com/admin):"
     info " a) Machines > this phone > Edit route settings > allow 'Use as exit node'"
@@ -325,15 +304,32 @@ summary() {
 }
 
 main() {
+    local full=no
+    case "${1:-}" in
+        "") ;;
+        --full) full=yes ;;
+        *) die "usage: bash install.sh [--full]" ;;
+    esac
     trap 'warn "Stopped at line $LINENO. Fix the problem and run the script again."' ERR
     preflight
+
+    if [[ "$full" == no ]] && is_installed; then
+        step "Already set up: updating instead (use --full to set up again)"
+        get_updater
+        exec bash "$UPDATER_SRC" now </dev/null
+    fi
+
+    { : </dev/tty; } 2>/dev/null || die "Run from an interactive terminal (needed for the password)."
     setup_storage
     upgrade_all
     install_base
-    write_boot_scripts
+    setup_autostart
     install_tailscale
     configure_node
-    cleanup_and_password
+    cleanup
+    set_password
+    # Marks setup as complete and switches daily updates on.
+    bash "$UPDATER" finish </dev/null || warn "Could not enable daily updates; run: node-update"
     summary
 }
 
