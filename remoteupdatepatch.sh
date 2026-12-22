@@ -5,7 +5,7 @@
 #  Runs on a computer (or a Termux phone) that is signed in to the same tailnet.
 #  It reads "tailscale status", takes every device with "termux" anywhere in its
 #  name (any capitals), and over SSH patches an older tailscale-termux install:
-#    - updates at every boot (Termux:Boot) and once a day
+#    - updates at every boot (Termux:Boot) and once a day (checked every 12 hours)
 #    - the node-update command
 #  Version 1 installs are upgraded in place; settings and the SSH password stay.
 #  No package is updated by the patch itself; for that, use fleet-update.py.
@@ -25,7 +25,7 @@ SSH_PORT=8022                                     # Termux sshd
 SSH_USER=termux                                   # ignored by Termux sshd
 SSH_KEY="$HOME/.ssh/termux_fleet_ed25519"         # used when it exists
 KNOWN_HOSTS="$HOME/.ssh/termux_patch_known_hosts"
-MIN_UPDATER="2.4.0"                               # first update.sh whose "patch" survives a dropped connection
+MIN_UPDATER="2.5.0"                               # first update.sh with the schedule= reply
 # -----------------------------------------------------------------------------
 
 CHECK_ONLY=no
@@ -252,10 +252,10 @@ patch_device() {
         "current "*) say "  already patched (updater ${line#current })"; return 3 ;;
         "needs-patch "*) say "  needs the patch (${line#needs-patch })"; return 0 ;;
         "ok "*)
-            # ok VERSION boot=yes daily=on|pending
+            # ok VERSION boot=yes schedule=on|pending
             say "  patched: updater ${line#ok }"
-            [[ "$line" == *"daily=pending"* ]] &&
-                say "  daily updates start once setup is finished (bash install.sh on the device)"
+            [[ "$line" == *"schedule=pending"* ]] &&
+                say "  scheduled updates start once setup is finished (bash install.sh on the device)"
             return 0
             ;;
         "failed "*)

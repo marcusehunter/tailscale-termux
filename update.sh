@@ -12,7 +12,7 @@
 #  Releasing a change: bump UPDATER_VERSION, or phones will not pick it up.
 #  Keep the last line of this file as it is; downloads are checked against it.
 # =============================================================================
-UPDATER_VERSION="2.4.0"
+UPDATER_VERSION="2.5.0"
 set -uo pipefail
 
 DEFAULT_UPDATE_URL="https://raw.githubusercontent.com/marcusehunter/tailscale-termux/main/update.sh"
@@ -26,8 +26,8 @@ CONFIG="$NODE_DIR/config"               # settings, edited by the user
 LOCK="$NODE_DIR/lock"
 INSTALLED="$NODE_DIR/installed"         # setup (install.sh) finished
 APPLIED="$NODE_DIR/applied"             # updater version that wrote the autostart files
-PENDING="$NODE_DIR/enable-pending"      # daily service waits to be switched on
-LAST_SUCCESS="$NODE_DIR/last-success"   # date of the last complete update
+PENDING="$NODE_DIR/enable-pending"      # the scheduler service waits to be switched on
+LAST_SUCCESS="$NODE_DIR/last-success"   # time of the last complete update (epoch seconds)
 LAST_ATTEMPT="$NODE_DIR/last-attempt"   # epoch seconds of the last start
 LAST_RESULT="$NODE_DIR/last-result"     # "<ok|failed|offline|interrupted> <version>"
 RUNNING="$NODE_DIR/running"             # exists from the start of a run until its result
@@ -35,6 +35,8 @@ BOOT_SCRIPT="$HOME/.termux/boot/00-autostart"
 V1_WORKER="$HOME/.termux/autostart-worker.sh"
 LOG_DIR="$HOME/autostart-logs"
 SESSION="Autostart"
+CHECK_INTERVAL=$((12 * 3600))   # seconds between the scheduler's checks
+RETRY_AFTER=$((3 * 3600))       # seconds before a failed update is tried again
 SERVICE="node-autoupdate"
 SERVICE_DIR="${PREFIX:-}/var/service/$SERVICE"
 TS_CACHE="$HOME/.cache/tailscale-termux"   # the Tailscale installer keeps its .deb here
@@ -146,7 +148,7 @@ write_boot_script() {
     } >"$BOOT_SCRIPT" && chmod 700 "$BOOT_SCRIPT"
 }
 
-# A supervised service that triggers the daily update.
+# A supervised service that starts the scheduled updates.
 write_service() {
     local new=no
     [[ -d "$SERVICE_DIR" ]] || new=yes
@@ -208,9 +210,9 @@ enable_service_if_pending() {
     done
     if sv-enable "$SERVICE"; then
         rm -f "$PENDING"
-        say "Daily updates enabled"
+        say "Scheduled updates enabled"
     else
-        say "WARNING: could not enable daily updates yet; will retry on the next run"
+        say "WARNING: could not enable scheduled updates yet; will retry on the next run"
     fi
 }
 
@@ -324,7 +326,7 @@ do_run() {
     enable_service_if_pending
     sv status sshd tailscaled
     if [[ "$ok" == yes ]]; then
-        date +%F >"$LAST_SUCCESS"
+        date +%s >"$LAST_SUCCESS"
         result ok
         say "Update complete"
     else
@@ -334,14 +336,14 @@ do_run() {
     fi
 }
 
-# ----- running in tmux, and the daily trigger --------------------------------
+# ----- running in tmux, and the scheduled trigger ----------------------------
 prune_logs() {
     # Keep the 30 newest, counting the one about to be created.
     # shellcheck disable=SC2012  # our own timestamped names
     ls -1t "$LOG_DIR"/*.log 2>/dev/null | tail -n +30 | xargs -r rm -f
 }
 
-# Start a logged run in the tmux session "Autostart" (boot and daily).
+# Start a logged run in the tmux session "Autostart" (boot and scheduled).
 launch() {
     lock_busy && return 0
     mkdir -p "$LOG_DIR"
@@ -366,20 +368,36 @@ launch() {
     nohup bash "$SELF" run >>"$log" 2>&1 </dev/null &
 }
 
-# Due once per calendar day; after a failure, wait 3 hours before retrying.
+# When the last update completed, in epoch seconds (0 = never). Versions before
+# 2.5.0 stored a date instead.
+last_success() {
+    local value
+    value="$(cat "$LAST_SUCCESS" 2>/dev/null)"
+    if [[ "$value" =~ ^[0-9]+$ ]]; then
+        echo "$value"
+    elif [[ -n "$value" ]]; then
+        date -d "$value" +%s 2>/dev/null || echo 0
+    else
+        echo 0
+    fi
+}
+
+# Due when no complete update has happened yet today; a failed or unfinished
+# run is not tried again for 3 hours.
 due() {
-    local success attempt
-    success="$(cat "$LAST_SUCCESS" 2>/dev/null)"
+    local now attempt done_on
+    now="$(date +%s)"
     attempt="$(cat "$LAST_ATTEMPT" 2>/dev/null)"
-    [[ "$success" != "$(date +%F)" ]] && (($(date +%s) - ${attempt:-0} >= 10800))
+    done_on="$(date -d "@$(last_success)" +%F 2>/dev/null)"
+    [[ "$done_on" != "$(date +%F)" ]] && ((now - ${attempt:-0} >= RETRY_AFTER))
 }
 
 scheduler() {
-    say "Daily update scheduler started"
+    say "Update scheduler started (checks every $((CHECK_INTERVAL / 3600)) hours; one update a day)"
     sleep 120
     while true; do
         due && bash "$SELF" launch </dev/null
-        sleep 900
+        sleep "$CHECK_INTERVAL"
     done
 }
 
@@ -436,7 +454,7 @@ report() {
 }
 
 # Bring an older install (version 1 or an earlier 2.x) up to this version
-# without updating any packages: updates at boot, the daily scheduler and the
+# without updating any packages: updates at boot, the scheduler and the
 # node-update command. Called by remoteupdatepatch.sh.
 patch_install() {
     prepare patch
@@ -444,9 +462,9 @@ patch_install() {
     [[ -f "$LAST_ATTEMPT" ]] || date +%s >"$LAST_ATTEMPT"
     # A version 1 install that was never finished is enabled by install.sh later.
     [[ -f "$INSTALLED" ]] && enable_service_if_pending
-    local daily=on
-    [[ -f "$PENDING" || -e "$SERVICE_DIR/down" ]] && daily=pending
-    echo "PATCH ok $UPDATER_VERSION boot=$([[ -x "$BOOT_SCRIPT" ]] && echo yes || echo no) daily=$daily"
+    local schedule=on
+    [[ -f "$PENDING" || -e "$SERVICE_DIR/down" ]] && schedule=pending
+    echo "PATCH ok $UPDATER_VERSION boot=$([[ -x "$BOOT_SCRIPT" ]] && echo yes || echo no) schedule=$schedule"
 }
 
 offer_storage() {
@@ -483,7 +501,9 @@ now() {
 status() {
     start_service_daemon
     echo "Updater version : $UPDATER_VERSION"
-    echo "Last successful : $(cat "$LAST_SUCCESS" 2>/dev/null || echo never)"
+    local last
+    last="$(last_success)"
+    echo "Last successful : $( ((last > 0)) && date -d "@$last" '+%F %T' || echo never)"
     echo "Last run        : $(report | sed 's/^FLEET //')"
     echo "Settings        : $CONFIG"
     sv status sshd tailscaled "$SERVICE"
@@ -513,7 +533,7 @@ main() {
         finish)     # called by install.sh after a completed setup
             start_service_daemon
             : >"$INSTALLED"
-            date +%F >"$LAST_SUCCESS"
+            date +%s >"$LAST_SUCCESS"
             date +%s >"$LAST_ATTEMPT"
             enable_service_if_pending
             ;;

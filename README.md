@@ -2,14 +2,14 @@
 
 `install.sh` turns an Android phone into an SSH-accessible Tailscale node using native Termux. No root, chroot or proot. `remote-install.sh` can do the Android side for you from a computer.
 
-> **Status:** version 2.4.0, checked with ShellCheck and dry runs against stand-in Termux and `adb` commands. It has not yet been run on a real phone.
+> **Status:** version 2.5.0, checked with ShellCheck and dry runs against stand-in Termux and `adb` commands. It has not yet been run on a real phone.
 
 ## What it does
 
 1. Asks for storage access (`termux-setup-storage`), if `~/storage` does not exist
 2. Updates and upgrades all packages without prompting, keeping your existing config files
 3. Installs `termux-services`, OpenSSH and tmux, and enables `sshd` as a service
-4. Sets up updates at boot (Termux:Boot) and once a day, using `update.sh`
+4. Sets up updates at boot (Termux:Boot) and once a day (the phone checks every 12 hours whether today's update happened), using `update.sh`
 5. Installs Tailscale from [bropines/tailscale-termux-cli](https://github.com/bropines/tailscale-termux-cli) and asks you to sign in
 6. Enables exit node advertising, accept-routes and a peer relay on port 40000
 7. Cleans up and asks you to set the SSH password (if one is already set, it asks whether to change it)
@@ -175,7 +175,7 @@ It needs the OpenSSH client and Tailscale, signed in to the same tailnet, plus `
 | skipped | Termux, but not set up by `install.sh`; use `fleet-update.py --adopt` for those |
 | offline / unreachable | Not connected, no `sshd`, or no SSH access (see below) |
 
-**What the patch does:** installs `update.sh`, moves a version 1 install over in place (the old boot files are backed up to `~/.termux/node/backup-v1/`, and the Tailscale sign-in, node settings, SSH password and update choices are kept), and adds the boot update, the daily update service and `node-update`. It does **not** update any packages, so nothing restarts. The first scheduled update comes hours later; run `fleet-update.py` if you want packages updated now.
+**What the patch does:** installs `update.sh`, moves a version 1 install over in place (the old boot files are backed up to `~/.termux/node/backup-v1/`, and the Tailscale sign-in, node settings, SSH password and update choices are kept), and adds the boot update, the update scheduler and `node-update`. It does **not** update any packages, so nothing restarts. The first scheduled update comes hours later; run `fleet-update.py` if you want packages updated now.
 
 **Dropped connections:** the patch carries on on the device even if the connection is lost halfway. If a device does not answer, the script tries again up to three times; when the first try had already finished, it says so.
 
@@ -187,7 +187,7 @@ It needs the OpenSSH client and Tailscale, signed in to the same tailnet, plus `
 | `--force` | Patch even if already current |
 | `--only TEXT` | Just devices whose name contains TEXT (repeatable) |
 | `--match TEXT` | Use TEXT instead of `termux` to find phones |
-| `--script FILE` | Use this `update.sh` (must be 2.4.0 or newer) |
+| `--script FILE` | Use this `update.sh` (must be 2.5.0 or newer) |
 | `--key FILE`, `--port N`, `--user NAME` | SSH settings |
 
 The difference from `fleet-update.py`: that one picks Android devices and updates their packages; this one picks devices by name and only adds the updater.
@@ -223,7 +223,7 @@ On Windows, use `py` instead of `python3`.
 | `--only NAME` | Just this phone (repeatable) |
 | `--tag tag:termux` | Just devices with this Tailscale tag |
 | `--all-os` | Do not filter on OS (also lists non-Android devices) |
-| `--adopt` | Also install the updater on `unmanaged` phones, which adds boot and daily updates |
+| `--adopt` | Also install the updater on `unmanaged` phones, which adds boot and scheduled updates |
 | `--jobs N` | How many phones at once (default 4) |
 | `--retries N` | Tries to reach a phone, and restarts of an update that stopped early (default 3) |
 
@@ -231,18 +231,18 @@ On Windows, use `py` instead of `python3`.
 
 ## Automatic updates
 
-Updates run **at every boot** and **once a day**. The daily run starts shortly after midnight, or at the next chance if the phone was off. A failed run is retried after 3 hours.
+Updates run **at every boot** and **once a day**. A scheduler wakes up **every 12 hours** and starts an update if none has completed yet today (a boot update counts). A phone that was off catches up at the next check. A failed or interrupted run is not retried sooner than 3 hours later, which in practice means at the next check.
 
-At boot, Termux:Boot takes a wake lock, starts the service handler (`sshd`, `tailscaled`, `node-autoupdate`) and opens a tmux session called `Autostart`, where the update runs. Daily runs use a new window in the same session.
+At boot, Termux:Boot takes a wake lock, starts the service handler (`sshd`, `tailscaled`, `node-autoupdate`) and opens a tmux session called `Autostart`, where the update runs. Scheduled runs use a new window in the same session.
 
 | Task | Command |
 |---|---|
 | Watch or read the session | `tmux attach -t Autostart` (detach: Ctrl+B, then D) |
 | List saved logs | `ls ~/autostart-logs/` |
-| Pause daily updates | `sv-disable node-autoupdate` |
-| Resume daily updates | `sv-enable node-autoupdate` |
+| Pause scheduled updates | `sv-disable node-autoupdate` |
+| Resume scheduled updates | `sv-enable node-autoupdate` |
 
-The 30 most recent logs are kept. Pausing daily updates does not stop the update at boot.
+The 30 most recent logs are kept. Pausing scheduled updates does not stop the update at boot.
 
 A new Tailscale release restarts `tailscaled` while it installs, which briefly drops connections made over Tailscale.
 
@@ -270,7 +270,7 @@ Edit `update.sh`, raise `UPDATER_VERSION` and push to `main`. Phones only take a
 |---|---|
 | `~/.termux/boot/00-autostart` | Run by Termux:Boot |
 | `~/.termux/node/` | The updater, its settings and state |
-| `$PREFIX/var/service/node-autoupdate/` | Daily update service |
+| `$PREFIX/var/service/node-autoupdate/` | Update scheduler service |
 | `$PREFIX/bin/node-update` | The update command |
 | `~/autostart-logs/` | Autostart logs |
 | `~/.tailscale/` | Tailscale state and SOCKS5 credentials (keep private) |
@@ -296,7 +296,7 @@ Edit `update.sh`, raise `UPDATER_VERSION` and push to `main`. Phones only take a
 |---|---|
 | Services not running | `sv status sshd tailscaled`, then `sv up sshd` or `sv up tailscaled` |
 | Tailscale not connecting | `tailscale-test`, then `tailscaled-log` |
-| Daily updates not happening | `sv status node-autoupdate`, then `node-update status` |
+| Scheduled updates not happening | `sv status node-autoupdate`, then `node-update status` |
 | Package lists fail to refresh | `termux-change-repo` and pick another mirror |
 | Nothing happens at boot | Open Termux:Boot once, check battery settings and any "autostart" permission your phone has, and confirm both apps came from the same source |
 

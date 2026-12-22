@@ -14,7 +14,7 @@ set -Eeuo pipefail
 # ----- settings --------------------------------------------------------------
 RELAY_PORT=40000
 # Tailscale comes from GitHub, not the apt repo, so "apt upgrade" never touches
-# it. "yes" = boot and daily updates also run tailscale-update.
+# it. "yes" = boot and scheduled updates also run tailscale-update.
 UPDATE_TAILSCALE_ON_BOOT=yes
 TS_INSTALLER_URL="https://raw.githubusercontent.com/bropines/tailscale-termux-cli/main/remote-install.sh"
 # Where update.sh is published, and whether phones may replace it with a newer
@@ -188,9 +188,9 @@ install_base() {
     sv status sshd | grep -q '^run:' || warn "sshd is not up yet; check: sv status sshd"
 }
 
-# ----- 3. boot and daily autostart -------------------------------------------
+# ----- 3. boot and scheduled updates -------------------------------------------
 setup_autostart() {
-    step "3/6  Setting up boot and daily updates"
+    step "3/6  Setting up boot and scheduled updates"
     get_updater
     NODE_UPDATE_URL="$UPDATE_URL" NODE_SELF_UPDATE="$SELF_UPDATE" \
         NODE_UPDATE_TAILSCALE="$UPDATE_TAILSCALE_ON_BOOT" \
@@ -328,8 +328,8 @@ main() {
     configure_node
     cleanup
     set_password
-    # Marks setup as complete and switches daily updates on.
-    bash "$UPDATER" finish </dev/null || warn "Could not enable daily updates; run: node-update"
+    # Marks setup as complete and switches scheduled updates on.
+    bash "$UPDATER" finish </dev/null || warn "Could not enable scheduled updates; run: node-update"
     summary
 }
 
