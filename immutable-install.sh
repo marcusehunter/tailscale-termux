@@ -113,6 +113,7 @@ tailsocks_profile_json() {
     "auto_reconnect": true,
     "service_watchdog": true,
     "force_bg": true,
+    "cp_byedpi_enabled": true,
     "cp_byedpi_ipv6_disabled": true,
     "sleep_wakeups": false
   }
