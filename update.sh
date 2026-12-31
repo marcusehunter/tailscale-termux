@@ -8,11 +8,12 @@
 #  Used internally: run, launch, scheduler, install, finish
 #  Used by fleet-update.py: start, report
 #  Used by remoteupdatepatch.sh: patch
+#  Used by install.sh and fleet-password-change.py: set-password (new password on stdin)
 #
 #  Releasing a change: bump UPDATER_VERSION, or phones will not pick it up.
 #  Keep the last line of this file as it is; downloads are checked against it.
 # =============================================================================
-UPDATER_VERSION="2.5.0"
+UPDATER_VERSION="2.6.0"
 set -uo pipefail
 
 DEFAULT_UPDATE_URL="https://raw.githubusercontent.com/marcusehunter/tailscale-termux/main/update.sh"
@@ -30,6 +31,8 @@ PENDING="$NODE_DIR/enable-pending"      # the scheduler service waits to be swit
 LAST_SUCCESS="$NODE_DIR/last-success"   # time of the last complete update (epoch seconds)
 LAST_ATTEMPT="$NODE_DIR/last-attempt"   # epoch seconds of the last start
 LAST_RESULT="$NODE_DIR/last-result"     # "<ok|failed|offline|interrupted> <version>"
+AUTH_FILE="$HOME/.termux_authinfo"      # the SSH password, as Termux keeps it
+DEFAULT_PASSWORD="localhost"            # what install.sh sets; change it afterwards
 RUNNING="$NODE_DIR/running"             # exists from the start of a run until its result
 BOOT_SCRIPT="$HOME/.termux/boot/00-autostart"
 V1_WORKER="$HOME/.termux/autostart-worker.sh"
@@ -467,6 +470,69 @@ patch_install() {
     echo "PATCH ok $UPDATER_VERSION boot=$([[ -x "$BOOT_SCRIPT" ]] && echo yes || echo no) schedule=$schedule"
 }
 
+# ----- the SSH password ------------------------------------------------------
+# Termux's "passwd" asks on the terminal, so it cannot be scripted. It stores
+# nothing but 20 raw bytes in $AUTH_FILE: PBKDF2-HMAC-SHA1 of the password with
+# the salt "Termux!" and 65536 rounds (termux/termux-auth). The same bytes are
+# written here directly.
+
+# Prints the 40 hex digits of that hash for the password given as $1.
+password_hash() {
+    local hex
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$1" | python3 -c "import hashlib, sys; print(hashlib.pbkdf2_hmac('sha1', sys.stdin.buffer.read(), b'Termux!', 65536, 20).hex())" 2>/dev/null
+        return
+    fi
+    command -v openssl >/dev/null 2>&1 || return 1
+    hex="$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n')"
+    openssl kdf -keylen 20 -kdfopt digest:SHA1 -kdfopt "hexpass:$hex" -kdfopt hexsalt:5465726d757821 \
+        -kdfopt iter:65536 -binary PBKDF2 2>/dev/null | od -An -v -tx1 | tr -d ' \n'
+}
+
+# Same, checked: exactly 40 hex digits or nothing.
+valid_password_hash() {
+    local hash
+    hash="$(password_hash "$1")" || return 1
+    [[ "$hash" =~ ^[0-9a-f]{40}$ ]] && echo "$hash"
+}
+
+# set-password: the new password is the first line of standard input.
+set_password() {
+    local password hash format
+    IFS= read -r password
+    if [[ -z "$password" ]]; then
+        echo "FLEET password-failed empty"
+        return 1
+    fi
+    if ! command -v python3 >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
+        apt-get install "${APT_OPTS[@]}" openssl-tool </dev/null >/dev/null 2>&1 || true
+    fi
+    if ! hash="$(valid_password_hash "$password")"; then
+        echo "FLEET password-failed no-openssl"
+        return 1
+    fi
+    # shellcheck disable=SC2001  # a backreference is needed
+    format="$(sed 's/../\\x&/g' <<<"$hash")"
+    # shellcheck disable=SC2059  # the format is made of \xNN escapes on purpose
+    if (umask 077 && printf "$format" >"$AUTH_FILE.new") && [[ "$(wc -c <"$AUTH_FILE.new")" -eq 20 ]] &&
+        mv "$AUTH_FILE.new" "$AUTH_FILE"; then
+        echo "FLEET password-ok"
+    else
+        rm -f "$AUTH_FILE.new"
+        echo "FLEET password-failed write"
+        return 1
+    fi
+}
+
+# Is the default password still the one in use? Prints nothing if unknown.
+default_password_state() {
+    local want have
+    [[ -f "$AUTH_FILE" ]] || { echo none; return; }
+    want="$(valid_password_hash "$DEFAULT_PASSWORD")" || return 0
+    have="$(od -An -v -tx1 <"$AUTH_FILE" | tr -d ' \n')"
+    [[ "$have" == "$want" ]] && echo default || echo changed
+}
+
 offer_storage() {
     [[ -t 1 && ! -d "$HOME/storage" ]] || return 0
     say "Requesting storage access; tap Allow on the Android prompt"
@@ -505,6 +571,11 @@ status() {
     last="$(last_success)"
     echo "Last successful : $( ((last > 0)) && date -d "@$last" '+%F %T' || echo never)"
     echo "Last run        : $(report | sed 's/^FLEET //')"
+    case "$(default_password_state)" in
+        default) echo "SSH password    : still the default ($DEFAULT_PASSWORD). Change it: passwd, or fleet-password-change.py on your computer" ;;
+        changed) echo "SSH password    : changed from the default" ;;
+        none) echo "SSH password    : not set" ;;
+    esac
     echo "Settings        : $CONFIG"
     sv status sshd tailscaled "$SERVICE"
 }
@@ -539,6 +610,7 @@ main() {
             ;;
         status) status ;;
         patch) patch_install ;;
+        set-password) set_password ;;
         start) start ;;
         report) report ;;
         version | --version) echo "$UPDATER_VERSION" ;;

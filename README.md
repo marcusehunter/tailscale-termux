@@ -2,17 +2,17 @@
 
 `install.sh` turns an Android phone into an SSH-accessible Tailscale node using native Termux. No root, chroot or proot. `remote-install.sh` can do the Android side for you from a computer.
 
-> **Status:** version 2.5.0, checked with ShellCheck and dry runs against stand-in Termux and `adb` commands. It has not yet been run on a real phone.
+> **Status:** version 2.6.0, checked with ShellCheck and dry runs against stand-in Termux and `adb` commands. It has not yet been run on a real phone.
 
 ## What it does
 
 1. Asks for storage access (`termux-setup-storage`), if `~/storage` does not exist
 2. Updates and upgrades all packages without prompting, keeping your existing config files
-3. Installs `termux-services`, OpenSSH and tmux, and enables `sshd` as a service
+3. Installs `termux-services`, OpenSSH, tmux and jq, and enables `sshd` as a service
 4. Sets up updates at boot (Termux:Boot) and once a day (the phone checks every 12 hours whether today's update happened), using `update.sh`
-5. Installs Tailscale from [bropines/tailscale-termux-cli](https://github.com/bropines/tailscale-termux-cli) and asks you to sign in
+5. Installs Tailscale from [bropines/tailscale-termux-cli](https://github.com/bropines/tailscale-termux-cli) and asks you to sign in: the login link opens, and a **QR code** is shown for scanning with another device
 6. Enables exit node advertising, accept-routes and a peer relay on port 40000
-7. Cleans up and asks you to set the SSH password (if one is already set, it asks whether to change it)
+7. Cleans up and sets the SSH password to the default `localhost` (an existing password is never replaced). **Change it afterwards**, see [The SSH password](#the-ssh-password)
 
 ## Requirements
 
@@ -35,19 +35,41 @@
 
    `install.sh` downloads `update.sh` by itself.
 
-5. Sign in to Tailscale when the link opens.
-6. Set your SSH password when asked.
+5. Sign in to Tailscale when the link opens, or scan the QR code shown under it with another device.
+6. Change the default SSH password soon (see [The SSH password](#the-ssh-password)).
 
 If the script stops partway, fix the problem and run it again.
 
+**Optional: start Shizuku-Next at boot from Termux.** Shizuku-Next starts itself at boot on Android 11 or newer, on Android TV, or on a rooted device; current [rushiranpise](https://github.com/rushiranpise/Shizuku-Next) builds also do on an older phone whose ADB network port is still open after the restart. For older builds on such a phone, Termux can do it instead: it installs `android-tools` and writes `~/.termux/node/shizuku-start.sh` and `~/.termux/boot/10-shizuku`. At every boot the helper waits for the phone's own ADB-over-network port (default 5555) to come up, connects to it with `adb`, and runs Shizuku-Next's start script. It is not turned on by default. To add it:
+
+```bash
+bash install.sh --shizuku-boot
+```
+
+or, on a fresh install, `SHIZUKU_BOOT=yes SHIZUKU_ADB_PORT=5555 bash install.sh`. The first time, the phone shows an "Allow USB debugging?" box for itself: tick **Always allow** and accept. The helper logs to `~/autostart-logs/shizuku-start.log`.
+
+This only works when ADB over network is available at boot. Many phones on Android 10 or older close that port after a restart unless it was made permanent (the `persist.adb.tcp.port` setting) or a rooted setup keeps it on. If it is closed, the helper waits for up to 15 minutes, gives up and logs it; start Shizuku-Next by hand or turn the port on again. To remove it, delete the two files above.
+
 ## Installing from a computer
 
-`remote-install.sh` sets devices up for you over ADB. It runs on a computer (or another Termux phone) and, for each device you choose, installs Termux, Termux:Boot, F-Droid, Droid-ify and Shizuku-Next, opens them in the right order and types the `install.sh` commands into Termux. Use it only on devices you own.
+`remote-install.sh` sets devices up for you over ADB. It runs on a computer (or another Termux phone) and, for each device you choose, installs the apps of one of two routes and sets them up. Use it only on devices you own.
+
+| Route | Installs | Then |
+|---|---|---|
+| **Termux** | Termux, Termux:Boot, Droid-ify, Shizuku-Next | Shizuku-Next and Droid-ify are set up, then `install.sh` is typed into Termux |
+| **TailSocks** | Droid-ify, Shizuku-Next, Obtainium, [TailSocks](https://github.com/bropines/tailsocks) (no Termux apps) | Shizuku-Next, Droid-ify and Obtainium are set up; you sign in to TailSocks; the script loads a small settings profile into it (exit node, accept routes, peer relay on port 40000, Web UI) and switches on start-on-boot |
 
 **You need:**
 
 - A host running Termux, Debian, Arch, Ubuntu, Fedora, Alpine or Void, on the same network as the devices
-- The `.apk` files in one folder on the host, for example `com.termux_1002.apk`, `com.termux.boot_1000.apk`, `F-Droid.apk`, `Droid-ify.apk` and a `Shizuku-Next*.apk`. Files are recognised by the words `termux`, `boot`, `f-droid`/`fdroid`, `droid-ify` and `shizuku`. Termux and Termux:Boot are required and must come from the same source (both F-Droid or both GitHub); the rest are skipped when missing. When several builds of one app are there, the one for each device's CPU is used
+- The `.apk` files in one folder on the host, for example:
+
+  ```
+  com.termux_1002.apk  com.termux.boot_1000.apk  Droid-ify.apk  obtainium.apk  shizuku-next.apk  tailsocks.apk
+  ```
+
+  Files are recognised by the words `termux`, `boot`, `droid-ify`, `shizuku`, `obtainium` and `tailsocks`; anything else (an old `F-Droid.apk`, say) is ignored, F-Droid is no longer installed. Required: Termux and Termux:Boot for the Termux route (both from the same source, F-Droid or GitHub), TailSocks for the TailSocks route. The rest are skipped when missing. When several builds of one app are there, the one for each device's CPU is used
+- Any phone language the apps are translated into. The settings inside the apps are found by their labels, in English and in the phone's language; in a language none of the apps has, they are skipped and listed for you
 - On each device, one of:
   - **Android 11 or newer:** Settings → Developer options → **Wireless debugging** on
   - **Older Android, such as Android 9 TVs:** the old-style **ADB over network** / network debugging switch (port 5555). Wireless debugging as such does not exist there
@@ -62,9 +84,10 @@ On Alpine, install bash first: `apk add bash curl`.
 **What it asks, in order:**
 
 1. Your system. It then installs `adb` (plus `curl`, `nmap` and, where available, Avahi) with the system's package manager
-2. The APK folder. On Termux it enables storage access first, then maps `/sdcard/Download/apks` (or just `Download/apks`) to `~/storage/shared/Download/apks`; elsewhere that part is ignored
-3. Which devices. It lists what announces Wireless debugging, plus anything answering on port 5555 on your network, and tells you what each still needs. If nothing shows up it offers a full network scan for ADB ports (slow). `m` types an address by hand
-4. For each device that needs it:
+2. The route (Termux or TailSocks; the one you used last is the default)
+3. The APK folder. On Termux it enables storage access first, then maps `/sdcard/Download/apks` (or just `Download/apks`) to `~/storage/shared/Download/apks`; elsewhere that part is ignored
+4. Which devices. It lists what announces Wireless debugging, plus anything answering on port 5555 on your network, and tells you what each still needs. If nothing shows up it offers a full network scan for ADB ports (slow). `m` types an address by hand
+5. For each device that needs it:
    - **Android 11+:** the pairing port and six digit code from **Pair device with pairing code** (leave that dialog open)
    - **Old-style ADB:** no code. A dialog appears on the device's screen: tick **Always allow from this computer** and tap Allow, then answer the prompt in the terminal (case does not matter):
      - `y` / `yes`: I approved it, continue (asks again if the device has not accepted yet)
@@ -73,13 +96,66 @@ On Alpine, install bash first: `apk add bash curl`.
 
      There is no timer; the script waits for your answer.
 
-Then, for each device, it installs the APKs, opens Termux:Boot for 10 seconds and goes Back, gives Shizuku-Next its permissions and starts it, opens Termux, waits for it to unpack itself and types `curl -fsSLO …/install.sh` and `bash install.sh`. Keep each device unlocked and untouched until the summary appears. You still handle the prompts inside Termux (storage permission, Tailscale sign-in, SSH password).
+Then, for each device, in this order:
 
-**How apps are opened.** Nothing taps the screen. For each app the script asks the device for its launcher activity (`cmd package resolve-activity`, also trying the Android TV launcher) and starts it by name with `am start -n`. If the device cannot answer, it falls back to `monkey`. The only input sent to the device is key presses (wake up, Back, Enter) and the typed text. Shizuku-Next is looked up by its package name, `moe.shizuku.privileged.api`, and other builds by anything with `shizuku` in the package name.
+1. The APKs are installed (the Termux route also opens Termux:Boot for 10 seconds and goes Back)
+2. **Shizuku-Next** gets its permissions and is started, then its **Start on boot** and **Watchdog** (Settings → Startup) and **TCP mode** (Settings → Wireless debugging) switches are turned on; its first-run setup is skipped
+3. **Droid-ify**: **Auto-update apps** on, **Sync repositories automatically** = **Always** (every network), **Installer** = **Shizuku/Sui installer** (the Shizuku box that appears is answered with Allow all the time)
+4. Termux route: Termux opens, waits for itself to unpack and `curl -fsSLO …/install.sh` and `bash install.sh` are typed. You still handle the prompts inside Termux (the storage permission and the Tailscale sign-in; the SSH password is set to `localhost` for you, so change it afterwards).
+   TailSocks route: **Obtainium** gets **Installation method** = **Shizuku**. TailSocks opens and you sign in and finish its first-start setup on the phone, then answer in the terminal (case does not matter): `y` carries on and the script sets the rest (see below): **Accept subnet routes**, **Run as exit node**, **Act as a peer relay** with its **Relay UDP port** at `40000` (the same port `install.sh` uses), **Enable Web UI**, and **Auto-start on Boot**; `n` skips those settings (they are listed for you); `a` stops the run. The peer relay also needs a grant in your Tailscale admin console, and the exit node needs approving there
+
+Keep each device unlocked and untouched until the summary appears. The summary lists anything the script could not do, with the steps to do it by hand.
+
+**How the apps are driven.** Apps are opened by their launcher activity (`cmd package resolve-activity`, also trying the Android TV launcher, then `am start -n`; `monkey` if the device cannot answer). Shizuku-Next is looked up by its package name `moe.shizuku.privileged.api`; Droid-ify (`com.looker.droidify`), Obtainium (`dev.imranr.obtainium`) and TailSocks (`io.github.bropines.tailscaled`) the same way, and other builds by their name. TailSocks' settings pages are opened with its own `tailsocks://settings/...` links.
+
+**TailSocks settings as a profile.** TailSocks can import a *profile*, a small JSON file (Settings > Backup > Import a profile): what is in its `settings` goes into the open profile, what is in `global` into the app-wide settings, and anything the file leaves out stays as it is. So instead of flipping four switches the script copies one file, `tailsocks-node-settings.json`, to the phone's Download folder, opens that Import row, picks the file in the file chooser (it steers the system's chooser by its labels: the file's name if shown, else the *Downloads* place, else the search box; phones without a chooser get TailSocks' own file browser, which opens in Downloads), and then restarts TailSocks once so the running service reads the new settings. The file holds only these five values and nothing else:
+
+```json
+{
+  "settings": {
+    "advertise_exit_node": true,
+    "relay_server_enabled": true,
+    "relay_server_port": "40000",
+    "enable_webui": true
+  },
+  "global": {
+    "accept_routes": true,
+    "auto_start": true
+  }
+}
+```
+
+There is no device name in it, and none of the exit node kill switch / lockdown settings that stop traffic leaving outside the VPN; those stay off as they were. Web UI keeps its default address (127.0.0.1:8080, so reachable on the phone itself). The port in the file is `PEER_RELAY_PORT` (default `40000`), so a relay port you had set differently is replaced. Afterwards the script reads the switches back from TailSocks' own screens as a check, and any that is not on is switched on by tapping, as an earlier version of this script did for all of them. **Auto-start on Boot** is in the file too (`auto_start`), and is read back the same way. If the import cannot be driven (a chooser that behaves differently, an untranslated language, `--no-ui`), the file is left in Download and the summary tells you to import it by hand; it is deleted once the settings are confirmed.
+
+Inside the apps nothing is tapped at fixed positions. The script reads the screen the way accessibility tools do (`uiautomator dump`): it finds a control by its label or id, taps the middle of it, scrolls when it is not in view, and reads the screen again to check that the switch or choice really changed. A switch is recognised as the control that is checkable and sits on the label, contains it or is on the same row, so it works for the different screen sizes and layouts that Android apps use. Each step has a time limit; one that fails is listed for you and the script carries on. It does not retry a switch more than once more, so it cannot flip one back and forth.
+
+Limits: it needs the phone unlocked and awake, and the labels of the app versions it was written against (dates under Limitations). Translations are a table inside the script, generated from those apps' own translation files. TailSocks is only translated into Japanese, Korean, Russian and Chinese, and its **Act as a peer relay** and **Relay UDP port** are not translated at all, so those show English. Android's own dialogs are found by their button IDs, and the file chooser by searching for the file name. An app that changes its labels needs the script changed. `--no-ui` turns all of this off.
 
 **Keeping the pairing.** On Android 11 and newer, pairing makes this computer a trusted one. By default Android forgets computers that have not connected for a week, so the script switches that off (the "Disable adb authorization timeout" developer option). On old-style ADB the **Always allow** tick is what makes the approval permanent. Both live on this computer's ADB key in `~/.android/`, so keep that folder. Wireless debugging may still switch itself off (for example after leaving the Wi-Fi network); switch it on again and the pairing is still valid.
 
-**Shizuku-Next.** The script grants it `WRITE_SECURE_SETTINGS` (which it uses to switch Wireless debugging on at boot), the notification permission where Android asks for one, and exempts it from battery restrictions. It then opens the app once and starts the service with Shizuku's own start script. It also enables the boot receiver that the app's **Start on boot** setting uses (`moe.shizuku.privileged.api`, receiver `BootCompleteReceiver`, taken from the app's source). The setting itself lives in the app's private storage and cannot be switched over ADB, so turn **Start on boot** on once in Shizuku-Next. Without it, Shizuku probably stops when the device restarts.
+**Shizuku-Next.** The script grants it `WRITE_SECURE_SETTINGS` (which it uses to switch Wireless debugging on at boot), the notification permission where Android asks for one, and exempts it from battery restrictions. It then opens the app once and starts the service with Shizuku's own start script. It also enables the boot receiver that the app's **Start on boot** setting uses (`moe.shizuku.privileged.api`, receiver `BootCompleteReceiver`, taken from the app's source), and then switches the settings on in the app's own screen, because they live in its private storage and cannot be set over ADB. The script is written for [rushiranpise/Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next) and also handles the older `thedjchi` layout. At boot, its source starts Shizuku by itself on Android 11 or newer, on an Android TV, with root, or when ADB over network is already open on the phone.
+
+**Android 9 TV boxes.** Start on boot does run on them, but over the classic ADB network port (5555), not Wireless debugging. Shizuku-Next only uses the paired kind of Wireless debugging on a TV from Android 13, and it decides by Android version, so a box whose maker added Wireless debugging to Android 9 is not treated differently. The port has to still be open after a restart. This comes from reading the source; it was not tried on a box.
+
+On such a phone (Android 10 or older, not a TV, no `su`) the Termux route also offers the Termux boot script described under [Install](#install): it asks once per phone, with "yes" as the default only if the phone keeps ADB over network across restarts (`persist.adb.tcp.port`). Say yes and the script types `SHIZUKU_BOOT=yes SHIZUKU_ADB_PORT=<port> bash install.sh` instead of the plain command; `--shizuku-boot` answers yes for you and `--no-shizuku-boot` never asks. **Auto-disable USB debugging** is left off, since it would undo the rest.
+
+**Droid-ify, Obtainium, TailSocks.** Droid-ify, Obtainium and TailSocks are also exempted from battery restrictions and given the notification permission where Android asks for one, so their automatic work is not held back.
+
+**Android 9: who installs updates for Obtainium.** On an Android 9 phone or TV (TailSocks route) the script asks:
+
+1. **Shizuku-Next**, as on other phones (the default). It has to be running, so it must come up after each restart.
+2. **[Dhizuku](https://github.com/iamr0s/Dhizuku)** as Device Owner. Put its APK (name containing `dhizuku`) in the APK folder; it is installed only if you choose this.
+3. **Shizuku-Next as Device Owner**, sharing it through its Dhizuku mode. No extra APK.
+
+For 2 and 3 the script runs `dpm set-device-owner` over ADB and sets Obtainium's **Privileged installer backend** to **Dhizuku only**. Droid-ify has no Dhizuku support, so it keeps using Shizuku, and Shizuku-Next is set up in all three cases. The Termux route has no Obtainium, so it does not ask.
+
+Before choosing 2 or 3:
+
+- Android refuses while the phone has **accounts** or other users. Remove them, run the choice, add the accounts back. The script shows Android's answer and offers to try again.
+- A Device Owner can manage the whole phone, and so can every app you allow through Dhizuku. Work profiles and second users are not possible meanwhile, and backup may be switched off.
+- The owner app cannot be uninstalled until you remove the owner inside it (Shizuku-Next: **Dhizuku → Uninstall**), so `reg --uninstall` will tell you to do that first.
+
+`--privilege shizuku|dhizuku|owner` answers in advance, on any Android version.
 
 **The `reg` command.** The first run also adds a `reg` command to `~/.bashrc`, `~/.profile` and, if you use them, zsh, ksh, mksh and fish. Open a new terminal and run `reg` to repeat the whole thing for more devices, without the system, package and APK-folder questions. `bash remote-install.sh --uninstall-reg` removes it again.
 
@@ -87,10 +163,28 @@ Then, for each device, it installs the APKs, opens Termux:Boot for 10 seconds an
 |---|---|
 | `--scan` | Scan the network for ADB ports even if devices were found |
 | `--target IP[:PORT]` | Use this device instead of searching (repeatable; port 5555 if left out) |
-| `--no-type` | Print the commands instead of typing them into Termux |
+| `--no-type` | Print the commands instead of typing them into Termux (Termux route) |
+| `--no-ui` | Do not change settings inside the apps; list them for you instead |
+| `--privilege MODE` | `shizuku`, `dhizuku` or `owner`: who installs for Obtainium (see above). Default: ask on Android 9 |
+| `--shizuku-boot` | On phones that cannot start Shizuku-Next at boot by itself, set up the Termux boot script for it without asking (Termux route) |
+| `--no-shizuku-boot` | Never offer that boot script |
+| `--uninstall` | Remove the route's apps from the phones you pick (see below); with `reg`: `reg --uninstall` |
 | `--uninstall-reg` | Remove the `reg` command |
 
-Settings (the typed URL, waiting times) are at the top of the script. Your system and APK folder are saved in `~/.config/termux-remote-install/`.
+### Removing the apps from phones
+
+`reg --uninstall` (or `bash remote-install.sh --uninstall` if you have not used `reg` yet) goes the other way. It asks which apps to remove, finds the phones the same way as an install, and uses the same pairing and approval steps (pairing code for Android 11+, the approval box on old-style ADB), so you can remove from every phone it finds, or pick some.
+
+1. **Which apps:** the Termux route's four apps, the TailSocks route's four, or **everything** (all six). The saved route is the default.
+2. **Which phones:** the same list as an install; `a` is all of them.
+3. **One confirmation:** it shows the apps and the phones and wants you to type `yes`. Anything else cancels and nothing is removed.
+4. Each app is removed with `adb uninstall`, in the reverse order of installing. An app that is not on a phone is reported as not installed. An app Android refuses to remove (a device-policy lock, say) is reported as FAILED and the exit status is 1; the others are still removed.
+
+It does not need the APK folder and does not change your saved settings or `reg`.
+
+Removing Termux deletes everything in it: its files, SSH keys and the Tailscale sign-in. The phone stays listed in the Tailscale admin console (<https://login.tailscale.com/admin/machines>) until you remove it there. Developer options on the phone (Wireless debugging, ADB over network) are left as they are.
+
+Settings (the typed URL, waiting times) are at the top of the script. Your system, route and APK folder are saved in `~/.config/termux-remote-install/`.
 
 **Notes**
 
@@ -98,7 +192,7 @@ Settings (the typed URL, waiting times) are at the top of the script. Your syste
 - If a device already has Termux from another source, Android refuses the install. Uninstall it there first; the script never does that for you.
 - Typing needs Termux in front and no dialog on top of it. If the text goes astray, run with `--no-type` and paste the two commands yourself.
 - Some makers (Xiaomi and similar) block `pm grant` and installs over ADB until an extra "USB debugging (Security settings)" switch is on. The script says so when a step is refused.
-- Android TVs have no touch screen: Termux and Shizuku-Next open, but the on-screen prompts later need a remote or keyboard.
+- Android TVs have no touch screen: the apps open, and the script's taps are sent over ADB and work there too, but the prompts you handle yourself (Tailscale sign-in, TailSocks sign-in) need a remote or keyboard.
 
 ## Upgrading from version 1
 
@@ -118,7 +212,7 @@ If setup never finished, it runs the full setup instead.
 | Show version, last successful update and services | `node-update status` |
 | Run the full setup again | `bash install.sh --full` |
 
-Running `bash install.sh` again on a finished install only updates. `--full` repeats the whole setup, applies the settings at the top of `install.sh` over the saved ones, and asks whether to change the SSH password.
+Running `bash install.sh` again on a finished install only updates. `--full` repeats the whole setup and applies the settings at the top of `install.sh` over the saved ones. It leaves an existing SSH password alone.
 
 An update covers all Termux packages, Tailscale, and `update.sh` itself.
 
@@ -154,6 +248,36 @@ ssh -p 8022 <user>@<phone-tailscale-ip>
 ```
 
 `sshd` also listens on your local network, so use a strong password or switch to SSH keys.
+
+## Device names
+
+Tailscale names a device after the name Android reports, which on many phones is `localhost`. Left like that, every phone would sign in under the same name. So `install.sh` names each phone after its model, read from the phone itself (the same model name ADB shows), followed by `-termux`: `pixel-7-termux`, `sm-g991b-termux`. If another device in your tailnet already has that name, a number is added at the end: `pixel-7-termux-2`, then `-3`, and so on.
+
+The `termux` in the name is on purpose: `remoteupdatepatch.sh` finds phones by it.
+
+| What you want | How |
+|---|---|
+| Another ending | Change `HOSTNAME_SUFFIX` at the top of `install.sh` |
+| A name of your own | `NODE_HOSTNAME=livingroom-termux bash install.sh` |
+| Rename a phone that is already set up | In Termux: `tailscale-cli set --hostname=livingroom-termux` |
+
+The name is chosen once, when the phone first signs in. Rerunning `install.sh` does not rename it.
+
+## The SSH password
+
+`install.sh` sets the SSH password to **`localhost`** without asking, so that setup needs no typing and every phone starts the same way. That password is public knowledge, so anyone on the same Wi-Fi who tries it can log in to the phone. Change it as soon as the phone is set up.
+
+| Where | How |
+|---|---|
+| One phone | Run `passwd` in Termux |
+| Every phone, from your computer | `python3 fleet-password-change.py` |
+| Check on a phone | `node-update status` says whether it is still the default |
+
+To choose the password during setup instead, set `SSH_PASSWORD=""` at the top of `install.sh`; it then asks. A password that is already set is never overwritten by the default, not even by `install.sh --full`.
+
+**Changing the password on every phone:** `fleet-password-change.py` works like `fleet-update.py` (it needs that file next to it): it finds your phones, asks for the new password twice (not shown), and sets it on each one. Run `python3 fleet-update.py setup-keys` first: a phone must accept your SSH key, and its current password is `localhost`. It refuses `localhost` as the new password and, with `--yes`, skips its questions; `--only NAME` changes just one phone. The password is sent over SSH on standard input, never on a command line. For scripts, set the environment variable `FLEET_NEW_PASSWORD`.
+
+The password is stored the way Termux's own `passwd` does it, so `passwd` and this script are interchangeable.
 
 ## Adding automatic updates to older installs from one computer
 
@@ -200,7 +324,7 @@ It needs Python 3.8 or newer, the OpenSSH client and Tailscale, signed in to the
 
 ```bash
 python3 fleet-update.py list         # what was found
-python3 fleet-update.py setup-keys   # once per phone; asks for its SSH password
+python3 fleet-update.py setup-keys   # once per phone; asks for its SSH password ("localhost" unless you changed it)
 python3 fleet-update.py              # update everything
 ```
 
@@ -270,15 +394,18 @@ Edit `update.sh`, raise `UPDATER_VERSION` and push to `main`. Phones only take a
 |---|---|
 | `~/.termux/boot/00-autostart` | Run by Termux:Boot |
 | `~/.termux/node/` | The updater, its settings and state |
+| `~/.termux/node/shizuku-start.sh`, `~/.termux/boot/10-shizuku` | Only with `--shizuku-boot`: start Shizuku-Next at boot through adb |
 | `$PREFIX/var/service/node-autoupdate/` | Update scheduler service |
 | `$PREFIX/bin/node-update` | The update command |
 | `~/autostart-logs/` | Autostart logs |
+| `~/.termux_authinfo` | The SSH password, as a hash (written by `passwd` or `fleet-password-change.py`) |
 | `~/.tailscale/` | Tailscale state and SOCKS5 credentials (keep private) |
 | `~/.config/termux-remote-install/` | On the host: settings and a copy of `remote-install.sh` for `reg` |
 
 ## Limitations
 
-- **`remote-install.sh` has not been run against a real device.** It was tested against a stand-in `adb`; Android versions and makers differ in how they handle ADB installs, wake-up, typing and permission grants. The Shizuku start step in particular depends on files Shizuku-Next creates, which I could not check.
+- **`remote-install.sh` has not been run against a real device or a real copy of these apps.** It was tested against a stand-in `adb` and a simulated phone screen. The screens in that simulation were written from the apps' source code (Droid-ify at 2026-10-23, Shizuku-Next at 2026-12-30, Obtainium at 2026-12-23, TailSocks at 2026-12-30), not from the running apps, because no Android emulator could run where it was built. The Device Owner choice and the other-language support were tested the same way only; neither Dhizuku nor Shizuku-Next's Dhizuku mode was run. So the labels it looks for, how a list opens and whether a dialog appears are my reading of the code; a real app can differ, and then that step is listed for you instead of done. Android versions and makers also differ in how they handle ADB installs, wake-up, typing and permission grants. The Shizuku start step depends on files Shizuku-Next creates, which I could not check either. The file chooser steps for the TailSocks profile import are my reading of TailSocks' code and of how Android's chooser usually looks; makers' choosers differ, and a chooser I cannot steer ends in the by-tapping fallback or a line for you. The same goes for the Termux boot script for Shizuku-Next and for the removal (`--uninstall`): both were tested against the stand-in `adb` (and, for the boot script, a stand-in Termux), never on a phone.
+- **The Termux boot script for Shizuku-Next needs ADB over network to be on at boot.** If the phone closes that port after a restart, the script cannot start Shizuku-Next and only logs that it gave up.
 - **Peer relay may not work.** Tailscale [does not support Android as a relay](https://tailscale.com/docs/features/peer-relay). Other devices must also be able to reach the UDP port, which is unlikely on mobile data. From another device, check with `tailscale status | grep peer-relay`; a relayed connection only appears while there is traffic that needs it.
 - **No system network interface.** Without root, apps on the phone reach your tailnet and accepted routes only through the SOCKS5 proxy. Run `tailscale-socks5` for the address and password.
 - **SSH from Termux to other devices** can go through Tailscale like this:
