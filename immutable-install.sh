@@ -293,12 +293,12 @@ classify() {
     name="$(basename "$1")"
     name="${name,,}"
     case "$name" in
-        *boot*) echo boot ;;
+        *tailsocks* | *tailscaled*) echo tailsocks ;;
+        *obtainium*) echo obtainium ;;
         *droid*ify*) echo droidify ;;
         *dhizuku*) echo dhizuku ;;
         *shizuku*) echo shizuku ;;
-        *obtainium*) echo obtainium ;;
-        *tailsocks* | *tailscaled*) echo tailsocks ;;
+        *termux*boot*) echo boot ;;
         *termux*)
             case "$name" in
                 *api* | *widget* | *styling* | *float* | *tasker* | *x11* | *gui* | *keyboard* | *monitor*) ;;
@@ -315,14 +315,18 @@ scan_apks() {
         role="$(classify "$file")"
         [[ -n "$role" ]] || continue
         APK_FILES[$role]+="$file"$'\n'
-    done < <(find "$dir" -maxdepth 2 -type f -iname '*.apk' 2>/dev/null | sort)
+    done < <(find -H "$dir" -mindepth 1 -name '.*' -prune -o -type f -iname '*.apk' -print 2>/dev/null | sort)
 }
 
 # Newest APK of a role for a phone with the given ABI list (comma separated).
 pick_apk() {
     local role="$1" abis="$2" abi name i
     local -a files
-    mapfile -t files < <(printf '%s' "${APK_FILES[$role]:-}" | sed '/^$/d' | sort -V)
+    mapfile -t files < <(printf '%s' "${APK_FILES[$role]:-}" | sed '/^$/d' | awk -F/ '{
+            name = tolower($NF); gsub(/arm64[-_]?v8a|armeabi[-_]?v7a|x86_64|x86/, "", name)
+            v = ""
+            if (match(name, /[0-9]+([.][0-9]+)+/) || match(name, /[0-9]+/)) v = substr(name, RSTART, RLENGTH)
+            print v "\t" name "\t" $0 }' | sort -t "$(printf '\t')" -k1,1V -k2,2V | cut -f3-)
     ((${#files[@]})) || return 1
     for abi in ${abis//,/ }; do
         for ((i = ${#files[@]} - 1; i >= 0; i--)); do
@@ -3254,7 +3258,8 @@ check_deps() {
 # ----- APK folder ------------------------------------------------------------
 find_apk_dir() {
     local input="$1" dir
-    step "Where is TailSocks.apk?"
+    step "Where is the TailSocks APK?"
+    info "Any .apk with tailsocks or tailscaled in its name (any case), in this folder or below."
     [[ "$DISTRO" != termux ]] || enable_termux_storage
     while true; do
         [[ -n "$input" ]] || ask input "Folder" "$PWD"

@@ -62,13 +62,13 @@ This only works when ADB over network is available at boot. Many phones on Andro
 **You need:**
 
 - A host running Termux, Debian, Arch, Ubuntu, Fedora, Alpine or Void, on the same network as the devices
-- The `.apk` files in one folder on the host, for example:
+- The `.apk` files under one folder on the host (subfolders are searched too), for example:
 
   ```
   com.termux_1002.apk  com.termux.boot_1000.apk  Droid-ify.apk  obtainium.apk  shizuku-next.apk  tailsocks.apk
   ```
 
-  Files are recognised by the words `termux`, `boot`, `droid-ify`, `shizuku`, `obtainium` and `tailsocks`; anything else (an old `F-Droid.apk`, say) is ignored, F-Droid is no longer installed. Required: Termux and Termux:Boot for the Termux route (both from the same source, F-Droid or GitHub), TailSocks for the TailSocks route. The rest are skipped when missing. When several builds of one app are there, the one for each device's CPU is used
+  File names can be anything that contains the app's name, in any case: `tailsocks` (or `tailscaled`), `obtainium`, `droid-ify`, `dhizuku`, `shizuku`, `termux`, and `termux` followed by `boot` for Termux:Boot. Hidden folders are skipped. Anything else (an old `F-Droid.apk`, say) is ignored, F-Droid is no longer installed. Required: Termux and Termux:Boot for the Termux route (both from the same source, F-Droid or GitHub), TailSocks for the TailSocks route. The rest are skipped when missing. When several builds of one app are there, the one for each device's CPU is used
 - Any phone language the apps are translated into. The settings inside the apps are found by their labels, in English and in the phone's language; in a language none of the apps has, they are skipped and listed for you
 - On each device, one of:
   - **Android 11 or newer:** Settings → Developer options → **Wireless debugging** on
@@ -193,6 +193,35 @@ Settings (the typed URL, waiting times) are at the top of the script. Your syste
 - Typing needs Termux in front and no dialog on top of it. If the text goes astray, run with `--no-type` and paste the two commands yourself.
 - Some makers (Xiaomi and similar) block `pm grant` and installs over ADB until an extra "USB debugging (Security settings)" switch is on. The script says so when a step is refused.
 - Android TVs have no touch screen: the apps open, and the script's taps are sent over ADB and work there too, but the prompts you handle yourself (Tailscale sign-in, TailSocks sign-in) need a remote or keyboard.
+
+## Installing only TailSocks
+
+`immutable-install.sh` installs and configures TailSocks and nothing else. It is self-contained, so one line is enough (bash 4 or newer):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/marcusehunter/tailscale-termux/main/immutable-install.sh | bash
+```
+
+It asks for a folder (Enter takes the current one) and uses any `.apk` below it with `tailsocks` or `tailscaled` in its name, in any case. With several, it picks the build for the device's CPU, then the highest version number in the file name (a name without a number counts as oldest).
+
+It then looks for devices announcing Wireless debugging and for port 5555, and offers a full port scan only if nothing is found. On each chosen device it installs TailSocks, allows its VPN, imports a settings profile (exit node, accept routes, peer relay on port 40000, Web UI, ByeDPI, start on boot), sets it as always-on VPN and prints the sign-in link.
+
+Options go after `bash -s --`:
+
+| Option | Effect |
+|---|---|
+| `/path/to/apks` | Use this folder without asking |
+| `--target IP[:PORT]` | Use this device and skip discovery; may be repeated; port 5555 if left out |
+| `--scan` | Also run the full port scan |
+| `-h`, `--help` | Show the usage line |
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/marcusehunter/tailscale-termux/main/immutable-install.sh | bash -s -- ~/apks --target 192.168.1.30:37123
+```
+
+`PEER_RELAY_PORT` (default 40000) and `UI_WAIT` (seconds to wait for a screen, default 25) can be set in front of `bash`, as in `| UI_WAIT=60 bash`. There is no uninstall option and no `reg` command.
+
+The script contains its own copy of `remote-install.sh`, so a fix in one has to be made in the other.
 
 ## Upgrading from version 1
 
